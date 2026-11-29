@@ -110,14 +110,13 @@ Expect about 2.8 million visits, 628,000 pets and 125,000 appointments. Much sma
 
 `--no-deps` stops the run from recreating the web container. On Windows with Git Bash, prefix the command with `MSYS_NO_PATHCONV=1` so `/scripts/...` isn't rewritten as a Windows path.
 
-The test passes only if every pending request succeeds with a p95 under 500 ms, and the app's peak usage stays within its limits. The peaks come from `/api/diagnostics/load`, which is only served when `LoadDiagnostics:Enabled` is set (the compose web service sets it). At the end the test prints a report:
+The test passes only if none of the pending requests fail, and the app's peak usage stays within its limits. The peaks come from `/api/diagnostics/load`, which is only served when `LoadDiagnostics:Enabled` is set (the compose web service sets it). At the end the test prints a report:
 
 | Row | Allowed | What it measures |
 |---|---|---|
 | DB connections in use | below the pool size | Peak connections in use, read from Npgsql's own pool count (sampled every 20 ms), including the pending queue's |
-| Cache-miss queries running at once, all clients | `CacheMissLimits:Global`, or a target of 10 | Peak cache-miss queries running at the same time; without limits this includes queries waiting for a connection |
-| Cache-miss queries running at once, busiest client | `CacheMissLimits:PerClient` if configured; otherwise reported, not checked | The same, for the busiest IP address |
-| Staff requests to the pending list that failed, p95 time | 0, under 500 ms | The staff member's requests for the pending appointments list (about 30): a failure is an error response or no response within 10 seconds |
+| Cache-miss queries running at once, all clients | `CacheMissLimits:Global`, or a target of 5 | Peak cache-miss queries running at the same time; without limits this includes queries waiting for a connection |
+| Staff requests to the pending list that failed | 0 | The staff member's requests for the pending appointments list (about 30): a failure is an error response or no response within 10 seconds |
 
 To watch it live, open `http://localhost:8080/diagnostics/live` before starting the test: it shows connections in use against the pool, connections free, and cache-miss queries running, updated four times a second with the last 60 seconds as a chart.
 

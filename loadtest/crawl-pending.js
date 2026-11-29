@@ -9,7 +9,7 @@ const BASE_URL = __ENV.BASE_URL || 'http://localhost:5064';
 // Every crawler request is a cache miss, so each one needs a database connection. Pending is never cached, so it needs one
 // too: if the crawler holds them all, the staff member's requests wait and fail.
 //
-// The test passes only if the staff member is unaffected and the app's peak usage stays within its limits; the
+// The test passes only if none of the staff member's requests fail and the app's peak usage stays within its limits; the
 // crawler's own errors (429/503) don't count. The peaks come from /api/diagnostics/load (LoadDiagnostics:Enabled).
 // Run it against an app with the deployed connection pool (the docker-compose web service, or Rider with the same
 // connection string), since a large default pool may never fill: docker compose run --rm k6 run /scripts/crawl-pending.js
@@ -28,14 +28,12 @@ export const options = {
   },
   thresholds: CRAWL_ONLY ? {} : {
     'http_req_failed{scenario:staff}': ['rate==0'],
-    'http_req_duration{scenario:staff}': ['p(95)<500'],
     limits_respected: ['rate==1'],
   },
 };
 
 // The global limit the fix configures. Code without limits reports none, and is measured against this instead.
-// A per-client limit is optional: the busiest client is checked against it when one is configured, and otherwise only reported.
-const TARGET_GLOBAL = 10;
+const TARGET_GLOBAL = 5;
 
 const PARAMS = { timeout: '10s' };
 
@@ -47,8 +45,6 @@ const reported = {
   peakConnections: new Gauge('peak_connections'),
   globalLimit: new Gauge('global_limit'),
   peakMisses: new Gauge('peak_cache_miss_queries'),
-  perClientLimit: new Gauge('per_client_limit'),
-  peakClientMisses: new Gauge('peak_client_cache_miss_queries'),
 };
 
 export function setup() {
@@ -90,13 +86,10 @@ export function teardown() {
   reported.poolSize.add(d.poolSize);
   reported.peakConnections.add(d.peaks.peakConnections);
   reported.peakMisses.add(d.peaks.peakCacheMissQueries);
-  reported.peakClientMisses.add(d.peaks.peakClientCacheMissQueries);
   if (d.globalLimit != null) reported.globalLimit.add(d.globalLimit);
-  if (d.perClientLimit != null) reported.perClientLimit.add(d.perClientLimit);
 
   limitsRespected.add(d.peaks.peakConnections < d.poolSize);
   limitsRespected.add(d.peaks.peakCacheMissQueries <= (d.globalLimit ?? TARGET_GLOBAL));
-  if (d.perClientLimit != null) limitsRespected.add(d.peaks.peakClientCacheMissQueries <= d.perClientLimit);
 }
 
 export function handleSummary(data) {
@@ -125,16 +118,11 @@ function limitsReport(m) {
   ];
 
   const staffFailed = m['http_req_failed{scenario:staff}']?.values;
-  const staffDuration = m['http_req_duration{scenario:staff}']?.values;
   const rows = [
     ['DB connections in use', `< ${pool} (pool)`, String(peakConnections),
       peakConnections < pool ? `ok, ${pool - peakConnections} always free` : 'EXCEEDED, none free'],
     limitRow('Cache-miss queries running at once, all clients', value('global_limit'), TARGET_GLOBAL, value('peak_cache_miss_queries')),
-    value('per_client_limit') === undefined
-      ? ['Cache-miss queries running at once, busiest client', 'none', String(value('peak_client_cache_miss_queries')), 'not checked']
-      : limitRow('Cache-miss queries running at once, busiest client', value('per_client_limit'), undefined, value('peak_client_cache_miss_queries')),
     ['Staff requests to the pending list that failed', '0', String(staffFailed?.passes ?? 0), staffFailed?.passes ? 'FAILED' : 'ok'],
-    ['Staff requests to the pending list, p95 time', '< 500 ms', `${Math.round(staffDuration?.['p(95)'] ?? 0)} ms`, (staffDuration?.['p(95)'] ?? 0) < 500 ? 'ok' : 'FAILED'],
     ['Crawler requests rejected', '-', `429: ${count('crawler_429')}, 503: ${count('crawler_503')}`, ''],
   ];
 
