@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useApi, type AppointmentRow, type PagedResult } from '../api';
 import LoadState from '../components/LoadState';
 import Pager from '../components/Pager';
@@ -11,9 +12,25 @@ const TABS = [
 
 export default function AppointmentsPage() {
   const { page, filters, setPage, setFilter } = usePageFilters(['status'] as const);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [error, setError] = useState<string | null>(null);
   const isPending = filters.status === 'pending';
   const tab = TABS.find((t) => t.status === filters.status) ?? TABS[0];
-  const state = useApi<PagedResult<AppointmentRow>>('/api/appointments', { page, pageSize: PAGE_SIZE, ...filters });
+  const state = useApi<PagedResult<AppointmentRow>>(
+    '/api/appointments',
+    { page, pageSize: PAGE_SIZE, ...filters },
+    refreshKey,
+  );
+
+  async function handleConfirm(appointmentId: number) {
+    setError(null);
+    const res = await fetch(`/api/appointments/${appointmentId}/confirm`, { method: 'POST' });
+    if (res.ok) {
+      setRefreshKey((k) => k + 1);
+    } else {
+      setError(`Confirm failed with status ${res.status}`);
+    }
+  }
 
   return (
     <>
@@ -26,13 +43,22 @@ export default function AppointmentsPage() {
               type="button"
               className={`nav-link ${t === tab ? 'active' : ''}`}
               aria-current={t === tab ? 'page' : undefined}
-              onClick={() => setFilter('status', t.status)}
+              onClick={() => {
+                setError(null);
+                setFilter('status', t.status);
+              }}
             >
               {t.label}
             </button>
           </li>
         ))}
       </ul>
+
+      {error && (
+        <div className="alert alert-danger" role="alert">
+          {error}
+        </div>
+      )}
 
       <p className="text-muted">
         {tab.description}
@@ -52,11 +78,12 @@ export default function AppointmentsPage() {
                   <th>Date &amp; time</th><th>Owner</th><th>City</th><th>Pet</th><th>Species / breed</th>
                   <th>Vet</th><th>Clinic</th><th>Reason</th>
                   {isPending && <th>Requested</th>}
+                  {isPending && <th className="text-end">Action</th>}
                 </tr>
               </thead>
               <tbody>
                 {state.data.items.map((a) => (
-                  <tr key={a.appointmentId}>
+                  <tr key={a.appointmentId} data-appointment-id={a.appointmentId}>
                     <td className="text-nowrap">{formatDateTime(a.scheduledAt)}</td>
                     <td>{a.ownerName}<br /><small className="text-muted">{a.ownerEmail}</small></td>
                     <td>{a.city}</td>
@@ -66,6 +93,17 @@ export default function AppointmentsPage() {
                     <td>{a.clinic}</td>
                     <td>{a.reason}</td>
                     {isPending && <td>{formatDate(a.requestedAt)}</td>}
+                    {isPending && (
+                      <td className="text-end text-nowrap">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-success"
+                          onClick={() => handleConfirm(a.appointmentId)}
+                        >
+                          Confirm
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

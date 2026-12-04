@@ -74,6 +74,17 @@ api.MapGet("/appointments", async (string? status, int? page, int? pageSize, IHy
         async (ct) => await queries.GetFutureAsync(s, p, size, ct), HybridCacheEntryFlags.DisableLocalCache));
 });
 
+api.MapPost("/appointments/{id:int}/confirm", async (int id, AppointmentQueries queries, CancellationToken ct) =>
+{
+    var outcome = await queries.ConfirmPendingAsync(id, ct);
+    return outcome switch
+    {
+        ConfirmOutcome.Confirmed => Results.Ok(new { appointmentId = id, status = AppointmentStatus.Confirmed.ToString() }),
+        ConfirmOutcome.NotFound => Results.NotFound(new { error = $"Appointment {id} was not found." }),
+        _ => Results.Conflict(new { error = $"Appointment {id} was already confirmed." }),
+    };
+});
+
 api.MapFallback(() => Results.NotFound());
 
 // Any other path is a client-side route in the React app.

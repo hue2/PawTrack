@@ -488,3 +488,7 @@ $RECYCLE.BIN/
 
 # React build output (built from src/PawTrack.Web/ClientApp)
 src/PawTrack.Web/wwwroot/
+
+# Playwright test artifacts
+playwright-report/
+blob-report/
