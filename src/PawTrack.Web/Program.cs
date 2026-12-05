@@ -53,6 +53,9 @@ api.MapGet("/owners", (int? page, int? pageSize, string? city, IHybridCacheStore
 // Long enough for a full name or email; caps the size of the ILIKE pattern and of the cache key.
 const int MaxSearchLength = 100;
 
+// Tags every cached Upcoming page and search, so a confirm can invalidate them all at once.
+const string UpcomingAppointmentsTag = "appointments:upcoming";
+
 // status=upcoming (default) lists confirmed appointments; status=pending lists requests awaiting confirmation.
 // q narrows either list to the appointment with that ID, or to those whose owner, pet, vet, clinic or reason contains it.
 api.MapGet("/appointments", async (string? status, int? page, int? pageSize, string? q, IHybridCacheStore cache, AppointmentQueries queries, CancellationToken ct) =>
@@ -83,12 +86,18 @@ api.MapGet("/appointments", async (string? status, int? page, int? pageSize, str
     // Without a search the key is unchanged; a search is appended last, so a ':' typed into it can't shift the other parts.
     var key = search is null ? $"appointments:{s}:{p}:{size}" : $"appointments:{s}:{p}:{size}:{search}";
     return Results.Ok(await cache.GetOrCreateAsync<PagedResult<AppointmentRow>>(key, TimeSpan.FromSeconds(30),
-        async (ct) => await queries.GetFutureAsync(s, p, size, search, ct), HybridCacheEntryFlags.DisableLocalCache));
+        async (ct) => await queries.GetFutureAsync(s, p, size, search, ct), HybridCacheEntryFlags.DisableLocalCache,
+        tags: [UpcomingAppointmentsTag], token: ct));
 });
 
-api.MapPost("/appointments/{id:int}/confirm", async (int id, AppointmentQueries queries, CancellationToken ct) =>
+api.MapPost("/appointments/{id:int}/confirm", async (int id, AppointmentQueries queries, IHybridCacheStore cache, CancellationToken ct) =>
 {
     var outcome = await queries.ConfirmPendingAsync(id, ct);
+    // Only a committed confirm changes Upcoming; every cached page and search drops together.
+    if (outcome == ConfirmOutcome.Confirmed)
+    {
+        await cache.RemoveByTagAsync(UpcomingAppointmentsTag, ct);
+    }
     return outcome switch
     {
         ConfirmOutcome.Confirmed => Results.Ok(new { appointmentId = id, status = AppointmentStatus.Confirmed.ToString() }),

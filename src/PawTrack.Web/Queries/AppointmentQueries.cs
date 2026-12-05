@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PawTrack.Web.Data;
 using PawTrack.Web.Domain;
 
@@ -20,30 +21,27 @@ public class AppointmentQueries(IDbContextFactory<PawTrackDbContext> dbFactory)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
 
-        var appointment = await db.Appointments.FirstOrDefaultAsync(a => a.Id == id, ct);
-        if (appointment is null)
+        try
         {
-            return ConfirmOutcome.NotFound;
+            // One atomic UPDATE: only a Pending row can flip, so concurrent confirms of the same ID can't both win.
+            var updated = await db.Appointments
+                .Where(a => a.Id == id && a.Status == AppointmentStatus.Pending)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, AppointmentStatus.Confirmed), ct);
+            if (updated == 1)
+            {
+                return ConfirmOutcome.Confirmed;
+            }
         }
-
-        if (appointment.Status != AppointmentStatus.Pending)
+        catch (Exception e) when (e.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
-            return ConfirmOutcome.AlreadyHandled;
-        }
-
-        var vetAlreadyBooked = await db.Appointments.AnyAsync(
-            a => a.VeterinarianId == appointment.VeterinarianId
-              && a.ScheduledAt == appointment.ScheduledAt
-              && a.Status == AppointmentStatus.Confirmed,
-            ct);
-        if (vetAlreadyBooked)
-        {
+            // The partial unique index already holds a confirmed appointment for this vet and time.
             return ConfirmOutcome.SlotTaken;
         }
 
-        appointment.Status = AppointmentStatus.Confirmed;
-        await db.SaveChangesAsync(ct);
-        return ConfirmOutcome.Confirmed;
+        // 0 rows updated: the appointment doesn't exist, or it isn't Pending any more.
+        return await db.Appointments.AnyAsync(a => a.Id == id, ct)
+            ? ConfirmOutcome.AlreadyHandled
+            : ConfirmOutcome.NotFound;
     }
     // Appointments with the given status that haven't happened yet, soonest first. A non-null search matches the
     // appointment ID, or case-insensitively anywhere in the owner's name or email, the pet's name, the vet, the clinic

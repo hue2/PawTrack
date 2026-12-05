@@ -32,6 +32,12 @@ export default function AppointmentsPage() {
     try {
       const res = await fetch(`/api/appointments/${appointment.appointmentId}/confirm`, { method: 'POST' });
       if (res.ok) {
+        setNotice({ kind: 'success', text: `Confirmed appointment for ${appointment.petName} (${appointment.ownerName}).` });
+        setRefreshKey((k) => k + 1);
+      } else if (res.status === 409) {
+        // Show the server's reason (slot taken vs. already confirmed); the appointment stays Pending to be rescheduled.
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        setNotice({ kind: 'warning', text: `${body?.error ?? 'Appointment could not be confirmed.'} Refreshing the pending list.` });
         setRefreshKey((k) => k + 1);
       } else {
         setNotice({ kind: 'danger', text: `Confirm failed with status ${res.status}` });

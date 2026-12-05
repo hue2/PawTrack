@@ -36,4 +36,19 @@ FROM public."Pets" p
 WHERE random() < 0.2
   AND NOT EXISTS (SELECT 1 FROM public."Appointments");
 
+-- Keep the earliest confirmed appointment in each vet/time slot; the rest go back to pending.
+UPDATE public."Appointments" a
+SET "Status" = 'Pending'
+WHERE a."Status" = 'Confirmed'
+  AND EXISTS (SELECT 1 FROM public."Appointments" b
+              WHERE b."VeterinarianId" = a."VeterinarianId"
+                AND b."ScheduledAt" = a."ScheduledAt"
+                AND b."Status" = 'Confirmed'
+                AND b."Id" < a."Id");
+
+-- A vet can't have two confirmed appointments at the same time.
+CREATE UNIQUE INDEX IF NOT EXISTS "IX_Appointments_VeterinarianId_ScheduledAt_Confirmed"
+    ON public."Appointments" ("VeterinarianId", "ScheduledAt")
+    WHERE "Status" = 'Confirmed';
+
 ANALYZE public."Appointments";

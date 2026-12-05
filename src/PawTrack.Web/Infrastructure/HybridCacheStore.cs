@@ -5,12 +5,14 @@ namespace PawTrack.Web.Infrastructure;
 public interface IHybridCacheStore
 {
     ValueTask<T> GetOrCreateAsync<T>(string key, TimeSpan ttl, Func<CancellationToken, ValueTask<T>> factory,
-        HybridCacheEntryFlags flags = HybridCacheEntryFlags.None, CancellationToken token = default);
+        HybridCacheEntryFlags flags = HybridCacheEntryFlags.None, IEnumerable<string>? tags = null, CancellationToken token = default);
+
+    ValueTask RemoveByTagAsync(string tag, CancellationToken token = default);
 }
 public class HybridCacheStore(HybridCache hybridCache, LoadDiagnostics diagnostics, IHttpContextAccessor httpContextAccessor) : IHybridCacheStore
 {
     public ValueTask<T> GetOrCreateAsync<T>(string key, TimeSpan ttl, Func<CancellationToken, ValueTask<T>> factory,
-        HybridCacheEntryFlags flags = HybridCacheEntryFlags.None, CancellationToken token = default)
+        HybridCacheEntryFlags flags = HybridCacheEntryFlags.None, IEnumerable<string>? tags = null, CancellationToken token = default)
     {
         var options = new HybridCacheEntryOptions { Expiration = ttl, LocalCacheExpiration = ttl, Flags = flags };
 
@@ -21,8 +23,11 @@ public class HybridCacheStore(HybridCache hybridCache, LoadDiagnostics diagnosti
         {
             using var running = diagnostics.CacheMissStarted(client);
             return await factory(ct);
-        }, options, tags: null, token);
+        }, options, tags: tags, token);
     }
+
+    public ValueTask RemoveByTagAsync(string tag, CancellationToken token = default) =>
+        hybridCache.RemoveByTagAsync(tag, token);
 
     // Clients are identified by IP address, so everyone behind one office address counts as one client. Behind a load
     // balancer or reverse proxy this is the proxy's address unless forwarded headers are configured.
