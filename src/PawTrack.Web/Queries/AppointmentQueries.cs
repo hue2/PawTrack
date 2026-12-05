@@ -32,7 +32,11 @@ public class AppointmentQueries(IDbContextFactory<PawTrackDbContext> dbFactory)
                 return ConfirmOutcome.Confirmed;
             }
         }
-        catch (Exception e) when (e.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        catch (Exception e) when (e.GetBaseException() is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            ConstraintName: "IX_Appointments_VeterinarianId_ScheduledAt_Confirmed",
+        })
         {
             // The partial unique index already holds a confirmed appointment for this vet and time.
             return ConfirmOutcome.SlotTaken;
