@@ -52,7 +52,9 @@ FROM (SELECT vet_id, at, status, row_number() OVER () AS k FROM plan) a
 JOIN (SELECT "Id" AS pet_id, row_number() OVER (ORDER BY random()) AS k FROM public."Pets") p USING (k)
 WHERE NOT EXISTS (SELECT 1 FROM public."Appointments");
 
--- Keep the earliest confirmed appointment in each vet/time slot; the rest go back to pending.
+-- The unique index can't be built while any slot already has two confirmed appointments ("could not create unique
+-- index ... is duplicated"), so resolve those first: in each double-booked vet/time slot, the patient who requested
+-- first keeps it and the rest go back to pending. Nothing is deleted.
 UPDATE public."Appointments" a
 SET "Status" = 'Pending'
 WHERE a."Status" = 'Confirmed'
@@ -60,7 +62,8 @@ WHERE a."Status" = 'Confirmed'
               WHERE b."VeterinarianId" = a."VeterinarianId"
                 AND b."ScheduledAt" = a."ScheduledAt"
                 AND b."Status" = 'Confirmed'
-                AND b."Id" < a."Id");
+                AND (b."RequestedAt" < a."RequestedAt"
+                     OR (b."RequestedAt" = a."RequestedAt" AND b."Id" < a."Id")));
 
 -- A vet can't have two confirmed appointments at the same time.
 CREATE UNIQUE INDEX IF NOT EXISTS "IX_Appointments_VeterinarianId_ScheduledAt_Confirmed"

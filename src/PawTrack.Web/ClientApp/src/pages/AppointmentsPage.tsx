@@ -11,13 +11,10 @@ const TABS = [
   { status: 'pending', label: 'Pending', description: 'Requested appointments awaiting confirmation, soonest first.' },
 ];
 
-type Notice = { kind: 'success' | 'warning' | 'danger'; text: string };
-
 export default function AppointmentsPage() {
   const { page, filters, setPage, setFilter } = usePageFilters(['status', 'q'] as const);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [confirmingId, setConfirmingId] = useState<number | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const isPending = filters.status === 'pending';
   const tab = TABS.find((t) => t.status === filters.status) ?? TABS[0];
   const state = useApi<PagedResult<AppointmentRow>>(
@@ -26,24 +23,15 @@ export default function AppointmentsPage() {
     refreshKey,
   );
 
-  async function handleConfirm(appointment: AppointmentRow) {
-    setConfirmingId(appointment.appointmentId);
-    setNotice(null);
-    try {
-      const res = await fetch(`/api/appointments/${appointment.appointmentId}/confirm`, { method: 'POST' });
-      if (res.ok) {
-        setNotice({ kind: 'success', text: `Confirmed appointment for ${appointment.petName} (${appointment.ownerName}).` });
-        setRefreshKey((k) => k + 1);
-      } else if (res.status === 409) {
-        // Show the server's reason (slot taken vs. already confirmed); the appointment stays Pending to be rescheduled.
-        const body = (await res.json().catch(() => null)) as { error?: string } | null;
-        setNotice({ kind: 'warning', text: `${body?.error ?? 'Appointment could not be confirmed.'} Refreshing the pending list.` });
-        setRefreshKey((k) => k + 1);
-      } else {
-        setNotice({ kind: 'danger', text: `Confirm failed with status ${res.status}` });
-      }
-    } finally {
-      setConfirmingId(null);
+  async function handleConfirm(appointmentId: number) {
+    setError(null);
+    const res = await fetch(`/api/appointments/${appointmentId}/confirm`, { method: 'POST' });
+    if (res.ok) {
+      setRefreshKey((k) => k + 1);
+    } else {
+      // Show the server's reason (e.g. the vet already has a confirmed appointment then), or a generic one if it sent none.
+      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      setError(body?.error ?? 'Could not confirm the appointment.');
     }
   }
 
@@ -59,7 +47,7 @@ export default function AppointmentsPage() {
               className={`nav-link ${t === tab ? 'active' : ''}`}
               aria-current={t === tab ? 'page' : undefined}
               onClick={() => {
-                setNotice(null);
+                setError(null);
                 setFilter('status', t.status);
               }}
             >
@@ -78,10 +66,9 @@ export default function AppointmentsPage() {
         />
       </div>
 
-      {notice && (
-        <div className={`alert alert-${notice.kind} alert-dismissible`} role="status">
-          {notice.text}
-          <button type="button" className="btn-close" aria-label="Close" onClick={() => setNotice(null)} />
+      {error && (
+        <div className="alert alert-danger" role="alert">
+          {error}
         </div>
       )}
 
@@ -124,10 +111,9 @@ export default function AppointmentsPage() {
                         <button
                           type="button"
                           className="btn btn-sm btn-success"
-                          disabled={confirmingId !== null}
-                          onClick={() => handleConfirm(a)}
+                          onClick={() => handleConfirm(a.appointmentId)}
                         >
-                          {confirmingId === a.appointmentId ? 'Confirming…' : 'Confirm'}
+                          Confirm
                         </button>
                       </td>
                     )}
