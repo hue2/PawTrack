@@ -10,6 +10,7 @@ public enum ConfirmOutcome
     Confirmed,
     NotFound,
     AlreadyHandled,
+    SlotTaken,
 }
 
 // Creates its own DbContext per query, like VetVisitQueries, because the upcoming list runs inside a HybridCache factory.
@@ -28,6 +29,16 @@ public class AppointmentQueries(IDbContextFactory<PawTrackDbContext> dbFactory)
         if (appointment.Status != AppointmentStatus.Pending)
         {
             return ConfirmOutcome.AlreadyHandled;
+        }
+
+        var vetAlreadyBooked = await db.Appointments.AnyAsync(
+            a => a.VeterinarianId == appointment.VeterinarianId
+              && a.ScheduledAt == appointment.ScheduledAt
+              && a.Status == AppointmentStatus.Confirmed,
+            ct);
+        if (vetAlreadyBooked)
+        {
+            return ConfirmOutcome.SlotTaken;
         }
 
         appointment.Status = AppointmentStatus.Confirmed;

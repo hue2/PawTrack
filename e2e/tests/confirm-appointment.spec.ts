@@ -1,11 +1,17 @@
 import { test, expect, type APIRequestContext } from '@playwright/test';
 
+// The browser test clicks through the React UI, so it needs the Vite dev server (npm run dev in ClientApp), not the
+// backend's built copy in wwwroot. API-only calls keep using baseURL from playwright.config.ts.
+const UI_URL = 'http://localhost:5173';
+
 interface AppointmentRow {
   appointmentId: number;
   scheduledAt: string;
   requestedAt: string;
   ownerName: string;
   petName: string;
+  vetName: string;
+  clinic: string;
 }
 
 interface PagedResult<T> {
@@ -16,126 +22,219 @@ interface PagedResult<T> {
   totalPages: number;
 }
 
+interface CompetingSlot {
+  slotKey: string;
+  vetName: string;
+  clinic: string;
+  scheduledAt: string;
+  apptA: AppointmentRow;
+  apptB: AppointmentRow;
+}
+
 async function fetchPage(
   request: APIRequestContext,
   status: 'upcoming' | 'pending',
   pageSize = 500,
+  options?: { page?: number; q?: string },
 ): Promise<PagedResult<AppointmentRow>> {
-  const res = await request.get(`/api/appointments?status=${status}&page=1&pageSize=${pageSize}`);
-  expect(res.ok(), `GET /api/appointments?status=${status} should succeed`).toBeTruthy();
+  const params = new URLSearchParams({
+    status,
+    page: String(options?.page ?? 1),
+    pageSize: String(pageSize),
+  });
+  if (options?.q) params.set('q', options.q);
+
+  const res = await request.get(`/api/appointments?${params}`);
+  expect(res.ok(), `GET /api/appointments?${params} should succeed`).toBeTruthy();
   return (await res.json()) as PagedResult<AppointmentRow>;
 }
 
-test.describe('Session 2: Confirm pending appointments safely + cache invalidation', () => {
-  test('10 concurrent confirms: 1x 200, 9x 409, 0x 500, and immediate Upcoming visibility', async ({
+function slotKeyOf(a: Pick<AppointmentRow, 'vetName' | 'clinic' | 'scheduledAt'>): string {
+  return `${a.vetName}|${a.clinic}|${a.scheduledAt}`;
+}
+
+// Finds two DIFFERENT pending appointments requesting the exact same doctor at the exact same time,
+// where that doctor does not yet have a confirmed appointment in that slot.
+async function findCompetingPendingSlot(
+  request: APIRequestContext,
+  excludeKeys: Set<string>,
+): Promise<CompetingSlot> {
+  const checkedVets = new Map<string, AppointmentRow[]>();
+
+  for (let page = 1; page <= 5; page++) {
+    const pending = await fetchPage(request, 'pending', 1000, { page });
+    if (pending.items.length === 0) break;
+
+    const bySlot = new Map<string, AppointmentRow[]>();
+    for (const appt of pending.items) {
+      const key = slotKeyOf(appt);
+      if (excludeKeys.has(key)) continue;
+      const list = bySlot.get(key) ?? [];
+      list.push(appt);
+      bySlot.set(key, list);
+    }
+
+    for (const [slotKey, group] of bySlot) {
+      if (group.length < 2) continue;
+
+      const { vetName, clinic, scheduledAt } = group[0];
+      let vetConfirmed = checkedVets.get(vetName);
+      if (!vetConfirmed) {
+        // Use pageSize=1000 during discovery so the test's own pageSize=500 cache warm stays untouched.
+        const upcoming = await fetchPage(request, 'upcoming', 1000, { q: vetName });
+        vetConfirmed = upcoming.items;
+        checkedVets.set(vetName, vetConfirmed);
+      }
+
+      const alreadyConfirmed = vetConfirmed.some(
+        (c) => c.vetName === vetName && c.clinic === clinic && c.scheduledAt === scheduledAt,
+      );
+      if (!alreadyConfirmed) {
+        return {
+          slotKey,
+          vetName,
+          clinic,
+          scheduledAt,
+          apptA: group[0],
+          apptB: group[1],
+        };
+      }
+    }
+  }
+
+  throw new Error(
+    'Could not find two competing pending appointments for a free (veterinarian, scheduledAt) slot.',
+  );
+}
+
+test.describe('Session 2: Prevent vet double-booking + invalidate Upcoming cache', () => {
+  const usedSlots = new Set<string>();
+
+  test('10 concurrent confirms across two patients for the same vet & time: 1x 200, 9x 409, zero double-booking, immediate Upcoming refresh', async ({
     request,
     baseURL,
   }) => {
     const pageSize = 500;
     const apiBase = baseURL ?? 'http://localhost:5064';
 
-    // 1. Warm the 30-second Redis-cached Upcoming list (page 1).
-    const beforeUpcoming = await test.step('Warm 30s Redis Upcoming cache', async () => {
-      const data = await fetchPage(request, 'upcoming', pageSize);
-      expect(data.items.length).toBeGreaterThan(0);
-      return data;
+    // 1. Find two DIFFERENT pending appointments requesting the same doctor at the same time (slot currently free).
+    const slot = await test.step('Find two competing pending appointments for a free vet time slot', async () => {
+      const found = await findCompetingPendingSlot(request, usedSlots);
+      usedSlots.add(found.slotKey);
+      return found;
     });
 
-    // 2. Pick a pending appointment whose scheduledAt fits on page 1 of Upcoming.
-    const target = await test.step('Pick soonest pending appointment', async () => {
-      const pending = await fetchPage(request, 'pending', 100);
-      expect(pending.items.length).toBeGreaterThan(0);
-      const lastUpcomingAt = beforeUpcoming.items[beforeUpcoming.items.length - 1].scheduledAt;
-      const candidate =
-        pending.items.find((a) => a.scheduledAt <= lastUpcomingAt) ?? pending.items[0];
+    // 2. Warm the 30-second Redis-cached Upcoming list filtered to this veterinarian.
+    await test.step(`Warm 30s Redis Upcoming cache for ${slot.vetName}`, async () => {
+      const before = await fetchPage(request, 'upcoming', pageSize, { q: slot.vetName });
+      const existingInSlot = before.items.filter((a) => slotKeyOf(a) === slot.slotKey);
+      expect(existingInSlot.length, 'Vet slot must start with 0 confirmed appointments').toBe(0);
+    });
+
+    // 3. Fire 10 truly parallel confirms interleaved across BOTH competing patients (5 for #A, 5 for #B).
+    // Native fetch avoids Playwright APIRequestContext IPC serialization so requests actually overlap in Postgres.
+    const targetIds = Array.from({ length: 10 }, (_, i) =>
+      i % 2 === 0 ? slot.apptA.appointmentId : slot.apptB.appointmentId,
+    );
+
+    const results = await test.step(
+      `Fire 10 concurrent confirms across #${slot.apptA.appointmentId} (${slot.apptA.petName}) & #${slot.apptB.appointmentId} (${slot.apptB.petName}) for ${slot.vetName} at ${slot.scheduledAt}`,
+      async () => {
+        const responses = await Promise.all(
+          targetIds.map((id) =>
+            fetch(`${apiBase}/api/appointments/${id}/confirm`, { method: 'POST' }).then((r) => ({
+              id,
+              status: r.status,
+            })),
+          ),
+        );
+        return responses;
+      },
+    );
+
+    const count200 = results.filter((r) => r.status === 200).length;
+    const count409 = results.filter((r) => r.status === 409).length;
+    const count500 = results.filter((r) => r.status >= 500).length;
+    const summary = results.map((r) => `#${r.id}:${r.status}`).join(', ');
+
+    await test.step(`Assert single winner (200=${count200}, 409=${count409}, 500=${count500})`, async () => {
+      expect(count200, `Expected exactly 1 patient confirmed for the slot, got: ${summary}`).toBe(1);
+      expect(count409, `Expected 9 conflicts (slot taken / already confirmed), got: ${summary}`).toBe(9);
+      expect(count500, `Expected 0 server errors, got: ${summary}`).toBe(0);
+    });
+
+    // 4. Immediately query Upcoming (inside the 30s Redis TTL) and prove:
+    //    - Cache was invalidated (the winner is already visible, not 0 rows)
+    //    - Doctor was NOT double-booked (exactly 1 confirmed appointment in this slot, not 2)
+    await test.step('Verify exactly 1 confirmed appointment on Upcoming (no double-booking, cache invalidated)', async () => {
+      const after = await fetchPage(request, 'upcoming', pageSize, { q: slot.vetName });
+      const confirmedInSlot = after.items.filter((a) => slotKeyOf(a) === slot.slotKey);
       expect(
-        beforeUpcoming.items.some((a) => a.appointmentId === candidate.appointmentId),
-        'Pending appointment must not be in Upcoming yet',
-      ).toBe(false);
-      return candidate;
-    });
-
-    // 3. Fire 10 truly parallel confirm requests (native fetch avoids Playwright APIRequestContext IPC serialization).
-    const statuses = await test.step(`Fire 10 concurrent confirms for #${target.appointmentId}`, async () => {
-      const responses = await Promise.all(
-        Array.from({ length: 10 }, () =>
-          fetch(`${apiBase}/api/appointments/${target.appointmentId}/confirm`, { method: 'POST' }),
-        ),
+        confirmedInSlot.length,
+        `Expected exactly 1 confirmed appointment for ${slot.vetName} at ${slot.scheduledAt} (0 = stale 30s cache, 2+ = doctor double-booked!), got IDs: ${confirmedInSlot.map((a) => a.appointmentId).join(', ')}`,
+      ).toBe(1);
+      expect([slot.apptA.appointmentId, slot.apptB.appointmentId]).toContain(
+        confirmedInSlot[0].appointmentId,
       );
-      return responses.map((r) => r.status);
-    });
-
-    const count200 = statuses.filter((s) => s === 200).length;
-    const count409 = statuses.filter((s) => s === 409).length;
-    const count500 = statuses.filter((s) => s >= 500).length;
-
-    await test.step(`Assert concurrency bar (200=${count200}, 409=${count409}, 500=${count500})`, async () => {
-      expect(count200, `Expected exactly 1 winner, got statuses: ${statuses.join(', ')}`).toBe(1);
-      expect(count409, `Expected 9 conflicts, got statuses: ${statuses.join(', ')}`).toBe(9);
-      expect(count500, `Expected 0 server errors, got statuses: ${statuses.join(', ')}`).toBe(0);
-    });
-
-    // 4. Immediately query Upcoming (well inside the 30s TTL) and confirm cache invalidation worked.
-    await test.step('Verify appointment appears immediately on Upcoming (cache invalidated)', async () => {
-      const afterUpcoming = await fetchPage(request, 'upcoming', pageSize);
-      const found = afterUpcoming.items.some((a) => a.appointmentId === target.appointmentId);
-      expect(
-        found,
-        `Appointment #${target.appointmentId} should appear immediately on Upcoming without waiting 30s`,
-      ).toBe(true);
     });
   });
 
-  test('Two staff browsers click Confirm simultaneously: 1 succeeds, 1 sees 409 notice, Upcoming updates immediately', async ({
+  test('Two staff browsers confirm two different patients for the same vet & time simultaneously: 1 succeeds, 1 sees 409 slot-taken warning, zero double-booking on Upcoming', async ({
     browser,
     request,
   }) => {
-    // Open two independent browser contexts representing two clinic staff members.
-    const staffAContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    const staffBContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    // 1. Find a fresh free vet time slot with two competing pending appointments (#A and #B).
+    const slot = await test.step('Find two competing pending appointments for a free vet time slot', async () => {
+      const found = await findCompetingPendingSlot(request, usedSlots);
+      usedSlots.add(found.slotKey);
+      return found;
+    });
+
+    // Open two independent browser contexts representing two clinic staff members. They load the UI from the Vite dev
+    // server so the clicks hit the current React code; Vite proxies /api to the backend the API checks use.
+    const staffAContext = await browser.newContext({ baseURL: UI_URL, viewport: { width: 1280, height: 800 } });
+    const staffBContext = await browser.newContext({ baseURL: UI_URL, viewport: { width: 1280, height: 800 } });
     const staffA = await staffAContext.newPage();
     const staffB = await staffBContext.newPage();
+    const vetQuery = encodeURIComponent(slot.vetName);
 
     try {
-      // 1. Staff A visits Upcoming first to warm the 30-second Redis cache (appointments:Confirmed:1:500).
-      await test.step('Staff A warms the 30s Redis Upcoming cache in browser', async () => {
-        await staffA.goto('/appointments');
-        await expect(staffA.locator('tbody tr').first()).toBeVisible();
+      // 2. Staff A visits Upcoming filtered to this doctor to warm the 30-second Redis cache.
+      await test.step(`Staff A warms the 30s Redis Upcoming cache for ${slot.vetName}`, async () => {
+        await staffA.goto(`/appointments?q=${vetQuery}`);
+        await expect(staffA.getByRole('heading', { name: 'Appointments' })).toBeVisible();
+        await expect(staffA.locator(`tr[data-appointment-id="${slot.apptA.appointmentId}"]`)).toHaveCount(0);
+        await expect(staffA.locator(`tr[data-appointment-id="${slot.apptB.appointmentId}"]`)).toHaveCount(0);
       });
 
-      // 2. Both staff members open the uncached Pending queue.
-      await test.step('Both staff open the Pending queue', async () => {
+      // 3. Both staff members open the uncached Pending queue filtered to this doctor.
+      await test.step(`Both staff open Pending filtered to ${slot.vetName}`, async () => {
         await Promise.all([
-          staffA.goto('/appointments?status=pending'),
-          staffB.goto('/appointments?status=pending'),
+          staffA.goto(`/appointments?status=pending&q=${vetQuery}`),
+          staffB.goto(`/appointments?status=pending&q=${vetQuery}`),
         ]);
-        await expect(staffA.locator('tbody tr').first()).toBeVisible();
-        await expect(staffB.locator('tbody tr').first()).toBeVisible();
+        await expect(staffA.locator(`tr[data-appointment-id="${slot.apptA.appointmentId}"]`)).toBeVisible();
+        await expect(staffB.locator(`tr[data-appointment-id="${slot.apptB.appointmentId}"]`)).toBeVisible();
       });
 
-      // 3. Identify the same first pending appointment row in both browsers.
-      const targetId = await test.step('Locate the same pending appointment in both tabs', async () => {
-        const idAttr = await staffA.locator('tbody tr').first().getAttribute('data-appointment-id');
-        expect(idAttr).toBeTruthy();
-        const id = Number(idAttr);
-        await expect(staffB.locator(`tr[data-appointment-id="${id}"]`)).toBeVisible();
-        return id;
-      });
-
-      // 4. Both staff click Confirm on the same row simultaneously.
+      // 4. Staff A confirms patient #A while Staff B confirms patient #B for the EXACT SAME doctor & time simultaneously!
       const [statusA, statusB] = await test.step(
-        `Staff A and Staff B click Confirm simultaneously on #${targetId}`,
+        `Staff A confirms #${slot.apptA.appointmentId} (${slot.apptA.petName}) while Staff B confirms #${slot.apptB.appointmentId} (${slot.apptB.petName}) for ${slot.vetName} at ${slot.scheduledAt}`,
         async () => {
           const btnA = staffA
-            .locator(`tr[data-appointment-id="${targetId}"]`)
+            .locator(`tr[data-appointment-id="${slot.apptA.appointmentId}"]`)
             .getByRole('button', { name: 'Confirm' });
           const btnB = staffB
-            .locator(`tr[data-appointment-id="${targetId}"]`)
+            .locator(`tr[data-appointment-id="${slot.apptB.appointmentId}"]`)
             .getByRole('button', { name: 'Confirm' });
 
           const [respA, respB] = await Promise.all([
-            staffA.waitForResponse((r) => r.url().endsWith(`/api/appointments/${targetId}/confirm`)),
-            staffB.waitForResponse((r) => r.url().endsWith(`/api/appointments/${targetId}/confirm`)),
+            staffA.waitForResponse((r) =>
+              r.url().endsWith(`/api/appointments/${slot.apptA.appointmentId}/confirm`),
+            ),
+            staffB.waitForResponse((r) =>
+              r.url().endsWith(`/api/appointments/${slot.apptB.appointmentId}/confirm`),
+            ),
             btnA.click(),
             btnB.click(),
           ]);
@@ -144,32 +243,42 @@ test.describe('Session 2: Confirm pending appointments safely + cache invalidati
         },
       );
 
-      // 5. Verify one got 200 (green success notice) and the other got 409 (amber conflict notice).
-      await test.step(`Verify 200 vs 409 banners (Staff A=${statusA}, Staff B=${statusB})`, async () => {
-        expect([statusA, statusB].sort()).toEqual([200, 409]);
+      // 5. Verify one staff member won (200 + green banner) and the other was rejected (409 + amber slot-taken warning).
+      const winnerId = statusA === 200 ? slot.apptA.appointmentId : slot.apptB.appointmentId;
+      const loserId = statusA === 409 ? slot.apptA.appointmentId : slot.apptB.appointmentId;
 
-        const winner = statusA === 200 ? staffA : staffB;
-        const loser = statusA === 409 ? staffA : staffB;
+      await test.step(
+        `Verify 200 vs 409 slot-taken banners (Staff A #${slot.apptA.appointmentId}=${statusA}, Staff B #${slot.apptB.appointmentId}=${statusB})`,
+        async () => {
+          expect([statusA, statusB].sort()).toEqual([200, 409]);
 
-        await expect(winner.locator('.alert-success')).toContainText('Confirmed appointment');
-        await expect(loser.locator('.alert-warning')).toContainText(
-          'already confirmed by someone else',
-        );
+          const winner = statusA === 200 ? staffA : staffB;
+          const loser = statusA === 409 ? staffA : staffB;
 
-        // Both pages auto-refreshed and no longer show the confirmed row in Pending.
-        await expect(staffA.locator(`tr[data-appointment-id="${targetId}"]`)).toHaveCount(0);
-        await expect(staffB.locator(`tr[data-appointment-id="${targetId}"]`)).toHaveCount(0);
-      });
+          await expect(winner.locator('.alert-success')).toContainText('Confirmed appointment');
+          await expect(loser.locator('.alert-warning')).toContainText(
+            'already has a confirmed appointment at that time',
+          );
 
-      // 6. Staff A switches straight to Upcoming (still inside the 30s TTL) and sees the appointment immediately.
-      await test.step('Staff A switches to Upcoming and sees the confirmed appointment immediately', async () => {
+          // The winning appointment left the Pending queue; the losing one stays Pending so staff can reschedule it.
+          await expect(winner.locator(`tr[data-appointment-id="${winnerId}"]`)).toHaveCount(0);
+          await expect(loser.locator(`tr[data-appointment-id="${loserId}"]`)).toBeVisible();
+        },
+      );
+
+      // 6. Staff A switches straight to Upcoming (preserving ?q=<vetName>, still inside 30s TTL):
+      //    - Winning patient appears immediately (cache invalidated)
+      //    - Losing patient is NOT on Upcoming (doctor is NOT double-booked)
+      await test.step('Staff A switches to Upcoming: only the winning patient appears immediately (no double-booking)', async () => {
         await staffA.getByRole('button', { name: 'Upcoming' }).click();
-        await expect(staffA.locator(`tr[data-appointment-id="${targetId}"]`)).toBeVisible();
+        await expect(staffA.locator(`tr[data-appointment-id="${winnerId}"]`)).toBeVisible();
+        await expect(staffA.locator(`tr[data-appointment-id="${loserId}"]`)).toHaveCount(0);
       });
 
-      // Sanity check via API as well.
-      const upcoming = await fetchPage(request, 'upcoming', 500);
-      expect(upcoming.items.some((a) => a.appointmentId === targetId)).toBe(true);
+      // Sanity check via API: exactly 1 confirmed appointment in this doctor's slot.
+      const upcoming = await fetchPage(request, 'upcoming', 500, { q: slot.vetName });
+      const confirmedInSlot = upcoming.items.filter((a) => slotKeyOf(a) === slot.slotKey);
+      expect(confirmedInSlot.map((a) => a.appointmentId)).toEqual([winnerId]);
     } finally {
       await staffAContext.close();
       await staffBContext.close();

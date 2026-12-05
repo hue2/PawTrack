@@ -93,7 +93,8 @@ api.MapPost("/appointments/{id:int}/confirm", async (int id, AppointmentQueries 
     {
         ConfirmOutcome.Confirmed => Results.Ok(new { appointmentId = id, status = AppointmentStatus.Confirmed.ToString() }),
         ConfirmOutcome.NotFound => Results.NotFound(new { error = $"Appointment {id} was not found." }),
-        _ => Results.Conflict(new { error = $"Appointment {id} was already confirmed." }),
+        ConfirmOutcome.SlotTaken => Results.Conflict(new { code = "slot_taken", error = "The veterinarian already has a confirmed appointment at that time." }),
+        _ => Results.Conflict(new { code = "already_confirmed", error = $"Appointment {id} was already confirmed." }),
     };
 });
 
