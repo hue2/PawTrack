@@ -16,6 +16,8 @@ interface PagedResult<T> {
   totalPages: number;
 }
 
+const uiURL = 'http://localhost:5173';
+
 async function fetchPage(
   request: APIRequestContext,
   status: 'upcoming' | 'pending',
@@ -91,8 +93,8 @@ test.describe('Session 2: Confirm pending appointments safely + cache invalidati
     request,
   }) => {
     // Open two independent browser contexts representing two clinic staff members.
-    const staffAContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    const staffBContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const staffAContext = await browser.newContext({ baseURL: uiURL, viewport: { width: 1280, height: 800 } });
+    const staffBContext = await browser.newContext({ baseURL: uiURL, viewport: { width: 1280, height: 800 } });
     const staffA = await staffAContext.newPage();
     const staffB = await staffBContext.newPage();
 
