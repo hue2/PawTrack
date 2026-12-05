@@ -492,3 +492,6 @@ src/PawTrack.Web/wwwroot/
 # Playwright test artifacts
 playwright-report/
 blob-report/
+
+# Session runbooks, kept locally
+docs/session*.html
