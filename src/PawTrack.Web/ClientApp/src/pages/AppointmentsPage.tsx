@@ -11,10 +11,13 @@ const TABS = [
   { status: 'pending', label: 'Pending', description: 'Requested appointments awaiting confirmation, soonest first.' },
 ];
 
+type Notice = { kind: 'success' | 'warning' | 'danger'; text: string };
+
 export default function AppointmentsPage() {
   const { page, filters, setPage, setFilter } = usePageFilters(['status', 'q'] as const);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<number | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const isPending = filters.status === 'pending';
   const tab = TABS.find((t) => t.status === filters.status) ?? TABS[0];
   const state = useApi<PagedResult<AppointmentRow>>(
@@ -23,13 +26,18 @@ export default function AppointmentsPage() {
     refreshKey,
   );
 
-  async function handleConfirm(appointmentId: number) {
-    setError(null);
-    const res = await fetch(`/api/appointments/${appointmentId}/confirm`, { method: 'POST' });
-    if (res.ok) {
-      setRefreshKey((k) => k + 1);
-    } else {
-      setError(`Confirm failed with status ${res.status}`);
+  async function handleConfirm(appointment: AppointmentRow) {
+    setConfirmingId(appointment.appointmentId);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/appointments/${appointment.appointmentId}/confirm`, { method: 'POST' });
+      if (res.ok) {
+        setRefreshKey((k) => k + 1);
+      } else {
+        setNotice({ kind: 'danger', text: `Confirm failed with status ${res.status}` });
+      }
+    } finally {
+      setConfirmingId(null);
     }
   }
 
@@ -45,7 +53,7 @@ export default function AppointmentsPage() {
               className={`nav-link ${t === tab ? 'active' : ''}`}
               aria-current={t === tab ? 'page' : undefined}
               onClick={() => {
-                setError(null);
+                setNotice(null);
                 setFilter('status', t.status);
               }}
             >
@@ -64,9 +72,10 @@ export default function AppointmentsPage() {
         />
       </div>
 
-      {error && (
-        <div className="alert alert-danger" role="alert">
-          {error}
+      {notice && (
+        <div className={`alert alert-${notice.kind} alert-dismissible`} role="status">
+          {notice.text}
+          <button type="button" className="btn-close" aria-label="Close" onClick={() => setNotice(null)} />
         </div>
       )}
 
@@ -109,9 +118,10 @@ export default function AppointmentsPage() {
                         <button
                           type="button"
                           className="btn btn-sm btn-success"
-                          onClick={() => handleConfirm(a.appointmentId)}
+                          disabled={confirmingId !== null}
+                          onClick={() => handleConfirm(a)}
                         >
-                          Confirm
+                          {confirmingId === a.appointmentId ? 'Confirming…' : 'Confirm'}
                         </button>
                       </td>
                     )}
