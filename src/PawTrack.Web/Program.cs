@@ -16,7 +16,7 @@ builder.Services.AddDbContextFactory<PawTrackDbContext>(options =>
 builder.Services.AddScoped<VetVisitQueries>();
 builder.Services.AddScoped<AppointmentQueries>();
 builder.Services.AddRedisCache(builder.Configuration);
-builder.Services.AddCacheMissLimiter(builder.Configuration);
+
 var app = builder.Build();
 
 if (!app.Environment.IsDevelopment())
@@ -24,7 +24,6 @@ if (!app.Environment.IsDevelopment())
     app.UseExceptionHandler();
 }
 
-app.UseCacheMissRejections();
 app.MapStaticAssets();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
@@ -73,6 +72,17 @@ api.MapGet("/appointments", async (string? status, int? page, int? pageSize, IHy
     }
     return Results.Ok(await cache.GetOrCreateAsync<PagedResult<AppointmentRow>>($"appointments:{s}:{p}:{size}", TimeSpan.FromSeconds(30),
         async (ct) => await queries.GetFutureAsync(s, p, size, ct), HybridCacheEntryFlags.DisableLocalCache));
+});
+
+api.MapPost("/appointments/{id:int}/confirm", async (int id, AppointmentQueries queries, CancellationToken ct) =>
+{
+    var outcome = await queries.ConfirmPendingAsync(id, ct);
+    return outcome switch
+    {
+        ConfirmOutcome.Confirmed => Results.Ok(new { appointmentId = id, status = AppointmentStatus.Confirmed.ToString() }),
+        ConfirmOutcome.NotFound => Results.NotFound(new { error = $"Appointment {id} was not found." }),
+        _ => Results.Conflict(new { error = $"Appointment {id} was already confirmed." }),
+    };
 });
 
 api.MapFallback(() => Results.NotFound());

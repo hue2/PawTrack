@@ -492,6 +492,9 @@ src/PawTrack.Web/wwwroot/
 # Playwright test artifacts
 playwright-report/
 blob-report/
+<<<<<<< HEAD
 
 # Session runbooks, kept locally
 docs/session*.html
+=======
+>>>>>>> parent of e870688 (db connection limiter)

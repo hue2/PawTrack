@@ -7,7 +7,7 @@ public interface IHybridCacheStore
     ValueTask<T> GetOrCreateAsync<T>(string key, TimeSpan ttl, Func<CancellationToken, ValueTask<T>> factory,
         HybridCacheEntryFlags flags = HybridCacheEntryFlags.None, CancellationToken token = default);
 }
-public class HybridCacheStore(HybridCache hybridCache, CacheMissLimiter limiter, LoadDiagnostics diagnostics, IHttpContextAccessor httpContextAccessor) : IHybridCacheStore
+public class HybridCacheStore(HybridCache hybridCache, LoadDiagnostics diagnostics, IHttpContextAccessor httpContextAccessor) : IHybridCacheStore
 {
     public ValueTask<T> GetOrCreateAsync<T>(string key, TimeSpan ttl, Func<CancellationToken, ValueTask<T>> factory,
         HybridCacheEntryFlags flags = HybridCacheEntryFlags.None, CancellationToken token = default)
@@ -19,7 +19,6 @@ public class HybridCacheStore(HybridCache hybridCache, CacheMissLimiter limiter,
         var client = ClientId();
         return hybridCache.GetOrCreateAsync(key, async ct =>
         {
-            using var slot = await limiter.AcquireAsync(token);
             using var running = diagnostics.CacheMissStarted(client);
             return await factory(ct);
         }, options, tags: null, token);
