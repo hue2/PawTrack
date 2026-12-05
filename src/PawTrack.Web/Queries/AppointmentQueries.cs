@@ -40,7 +40,7 @@ public class AppointmentQueries(IDbContextFactory<PawTrackDbContext> dbFactory)
         catch (Exception e) when (e.GetBaseException() is PostgresException
                                   {
                                       SqlState: PostgresErrorCodes.UniqueViolation,
-                                      ConstraintName: "IX_Appointments_VeterinanrianId_ScheduledAt_Confirmed",
+                                      ConstraintName: "IX_Appointments_VeterinarianId_ScheduledAt_Confirmed",
                                   })
         {
             return ConfirmOutcome.SlotTaken;
