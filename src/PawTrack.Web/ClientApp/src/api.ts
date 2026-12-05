@@ -55,11 +55,7 @@ export type ApiState<T> =
   | { status: 'error'; message: string }
   | { status: 'success'; data: T };
 
-export function useApi<T>(
-  path: string,
-  params: Record<string, string | number | undefined>,
-  refreshKey = 0,
-): ApiState<T> {
+export function useApi<T>(path: string, params: Record<string, string | number | undefined>): ApiState<T> {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== '') query.set(key, String(value));
@@ -82,7 +78,7 @@ export function useApi<T>(
       });
 
     return () => controller.abort();
-  }, [url, refreshKey]);
+  }, [url]);
 
   return state;
 }
