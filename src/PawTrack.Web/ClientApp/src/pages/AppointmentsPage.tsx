@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useApi, type AppointmentRow, type PagedResult } from '../api';
 import LoadState from '../components/LoadState';
 import Pager from '../components/Pager';
+import SearchInput from '../components/SearchInput';
 import { PAGE_SIZE, formatDate, formatDateTime, formatNumber } from '../format';
 import { usePageFilters } from '../searchParams';
 
@@ -11,7 +12,7 @@ const TABS = [
 ];
 
 export default function AppointmentsPage() {
-  const { page, filters, setPage, setFilter } = usePageFilters(['status'] as const);
+  const { page, filters, setPage, setFilter } = usePageFilters(['status', 'q'] as const);
   const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const isPending = filters.status === 'pending';
@@ -53,6 +54,15 @@ export default function AppointmentsPage() {
           </li>
         ))}
       </ul>
+
+      <div className="row g-2 mb-3">
+        <SearchInput
+          label="Search appointments"
+          placeholder="Search owner, pet, vet, clinic or reason"
+          value={filters.q}
+          onChange={(v) => setFilter('q', v)}
+        />
+      </div>
 
       {error && (
         <div className="alert alert-danger" role="alert">
@@ -109,7 +119,9 @@ export default function AppointmentsPage() {
               </tbody>
             </table>
           </div>
-          {state.data.items.length === 0 && <p className="text-muted">No appointments.</p>}
+          {state.data.items.length === 0 && (
+            <p className="text-muted">{filters.q ? <>No appointments match &ldquo;{filters.q}&rdquo;.</> : 'No appointments.'}</p>
+          )}
           <Pager page={state.data.page} totalPages={state.data.totalPages} onChange={setPage} />
         </>
       )}

@@ -33,9 +33,10 @@ public class AppointmentQueries(IDbContextFactory<PawTrackDbContext> dbFactory)
         await db.SaveChangesAsync(ct);
         return ConfirmOutcome.Confirmed;
     }
-    // Appointments with the given status that haven't happened yet, soonest first.
+    // Appointments with the given status that haven't happened yet, soonest first. A non-null search matches,
+    // case-insensitively, anywhere in the owner's name or email, the pet's name, the vet, the clinic or the reason.
     public async Task<PagedResult<AppointmentRow>> GetFutureAsync(
-        AppointmentStatus status, int page, int pageSize, CancellationToken ct = default)
+        AppointmentStatus status, int page, int pageSize, string? search = null, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var now = DateTime.UtcNow;
@@ -47,6 +48,18 @@ public class AppointmentQueries(IDbContextFactory<PawTrackDbContext> dbFactory)
             join vet in db.Veterinarians on appt.VeterinarianId equals vet.Id
             where appt.Status == status && appt.ScheduledAt >= now
             select new { appt, pet, owner, vet };
+
+        if (search is not null)
+        {
+            var pattern = $"%{EscapeLike(search)}%";
+            query = query.Where(x =>
+                EF.Functions.ILike(x.owner.FirstName + " " + x.owner.LastName, pattern, LikeEscape)
+                || EF.Functions.ILike(x.owner.Email, pattern, LikeEscape)
+                || EF.Functions.ILike(x.pet.Name, pattern, LikeEscape)
+                || EF.Functions.ILike(x.vet.Name, pattern, LikeEscape)
+                || EF.Functions.ILike(x.vet.Clinic, pattern, LikeEscape)
+                || EF.Functions.ILike(x.appt.Reason, pattern, LikeEscape));
+        }
 
         var total = await query.CountAsync(ct);
 
@@ -73,4 +86,10 @@ public class AppointmentQueries(IDbContextFactory<PawTrackDbContext> dbFactory)
 
         return new PagedResult<AppointmentRow>(items, page, pageSize, total);
     }
+
+    private const string LikeEscape = @"\";
+
+    // Searching for "50%" or "a_b" should match that text, not treat % and _ as wildcards.
+    private static string EscapeLike(string value) =>
+        value.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
 }

@@ -50,8 +50,12 @@ api.MapGet("/owners", (int? page, int? pageSize, string? city, IHybridCacheStore
         async (ct) => await queries.GetOwnerSummariesAsync(p, size, city, ct));
 });
 
+// Long enough for a full name or email; caps the size of the ILIKE pattern and of the cache key.
+const int MaxSearchLength = 100;
+
 // status=upcoming (default) lists confirmed appointments; status=pending lists requests awaiting confirmation.
-api.MapGet("/appointments", async (string? status, int? page, int? pageSize, IHybridCacheStore cache, AppointmentQueries queries, CancellationToken ct) =>
+// q narrows either list to appointments whose owner, pet, vet, clinic or reason contains it.
+api.MapGet("/appointments", async (string? status, int? page, int? pageSize, string? q, IHybridCacheStore cache, AppointmentQueries queries, CancellationToken ct) =>
 {
     AppointmentStatus? apptStatus = NullIfEmpty(status)?.ToLowerInvariant() switch
     {
@@ -64,14 +68,22 @@ api.MapGet("/appointments", async (string? status, int? page, int? pageSize, IHy
         return Results.BadRequest(new { error = "status must be 'upcoming' or 'pending'." });
     }
 
+    var search = NullIfEmpty(q)?.Trim();
+    if (search?.Length > MaxSearchLength)
+    {
+        return Results.BadRequest(new { error = $"q must be at most {MaxSearchLength} characters." });
+    }
+
     var p = Math.Max(page ?? 1, 1);
     var size = Math.Clamp(pageSize ?? 250, 1, 1000);
     if (s == AppointmentStatus.Pending)
     {
-        return Results.Ok(await queries.GetFutureAsync(s, p, size, ct));
+        return Results.Ok(await queries.GetFutureAsync(s, p, size, search, ct));
     }
-    return Results.Ok(await cache.GetOrCreateAsync<PagedResult<AppointmentRow>>($"appointments:{s}:{p}:{size}", TimeSpan.FromSeconds(30),
-        async (ct) => await queries.GetFutureAsync(s, p, size, ct), HybridCacheEntryFlags.DisableLocalCache));
+    // Without a search the key is unchanged; a search is appended last, so a ':' typed into it can't shift the other parts.
+    var key = search is null ? $"appointments:{s}:{p}:{size}" : $"appointments:{s}:{p}:{size}:{search}";
+    return Results.Ok(await cache.GetOrCreateAsync<PagedResult<AppointmentRow>>(key, TimeSpan.FromSeconds(30),
+        async (ct) => await queries.GetFutureAsync(s, p, size, search, ct), HybridCacheEntryFlags.DisableLocalCache));
 });
 
 api.MapPost("/appointments/{id:int}/confirm", async (int id, AppointmentQueries queries, CancellationToken ct) =>
