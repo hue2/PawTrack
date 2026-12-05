@@ -20,20 +20,36 @@ CREATE INDEX IF NOT EXISTS "IX_Appointments_Status_ScheduledAt" ON public."Appoi
 
 SELECT setseed(0.42);
 
--- About one in five pets has an appointment in the next 60 days, on the hour or half hour between
--- 14:00 and 23:30 UTC (8:00-17:30 US Central). Roughly 70% are confirmed and 30% are still pending.
+-- Every vet's slots for the next 60 days, on the hour or half hour between 14:00 and 23:30 UTC
+-- (8:00-17:30 US Central), numbered in a random order: 40 vets x 60 days x 20 slots = 48,000.
+CREATE TEMP TABLE slot AS
+SELECT v."Id" AS vet_id,
+       date_trunc('day', now()) + d * interval '1 day' + h * interval '1 hour' + m * interval '30 minutes' AS at,
+       row_number() OVER (ORDER BY random()) AS n
+FROM public."Veterinarians" v, generate_series(1, 60) d, generate_series(14, 23) h, generate_series(0, 1) m;
+
+-- 70% of slots are booked with exactly one confirmed appointment, so no vet starts out double-booked. Pending
+-- requests land only on the free 30%, about 1.5 per slot, so many free slots have patients competing for them.
+SELECT count(*) AS slot_count, round(0.7 * count(*)) AS booked FROM slot \gset
+SELECT round(1.5 * (:slot_count - :booked)) AS requests \gset
+
+CREATE TEMP TABLE plan AS
+SELECT vet_id, at, 'Confirmed' AS status FROM slot WHERE n <= :booked
+UNION ALL
+SELECT s.vet_id, s.at, 'Pending'
+FROM (SELECT :booked + 1 + floor(random() * (:slot_count - :booked))::int AS pick FROM generate_series(1, :requests)) r
+JOIN slot s ON s.n = r.pick;
+
+-- Each appointment goes to a different, randomly chosen pet.
 INSERT INTO public."Appointments" ("PetId", "VeterinarianId", "ScheduledAt", "RequestedAt", "Reason", "Status")
-SELECT p."Id",
-       1 + floor(random() * (SELECT max("Id") FROM public."Veterinarians"))::int,
-       date_trunc('day', now())
-           + (1 + floor(random() * 60)) * interval '1 day'
-           + (14 + floor(random() * 10)) * interval '1 hour'
-           + floor(random() * 2) * interval '30 minutes',
+SELECT p.pet_id,
+       a.vet_id,
+       a.at,
        now() - random() * interval '30 days',
        (ARRAY['Annual checkup', 'Vaccination', 'Dental cleaning', 'Follow-up', 'Skin irritation', 'Limping', 'Ear infection'])[1 + floor(random() * 7)::int],
-       CASE WHEN random() < 0.7 THEN 'Confirmed' ELSE 'Pending' END
-FROM public."Pets" p
-WHERE random() < 0.2
-  AND NOT EXISTS (SELECT 1 FROM public."Appointments");
+       a.status
+FROM (SELECT vet_id, at, status, row_number() OVER () AS k FROM plan) a
+JOIN (SELECT "Id" AS pet_id, row_number() OVER (ORDER BY random()) AS k FROM public."Pets") p USING (k)
+WHERE NOT EXISTS (SELECT 1 FROM public."Appointments");
 
 ANALYZE public."Appointments";
