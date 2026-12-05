@@ -28,8 +28,16 @@ export default function AppointmentsPage() {
     const res = await fetch(`/api/appointments/${appointmentId}/confirm`, { method: 'POST' });
     if (res.ok) {
       setRefreshKey((k) => k + 1);
-    } else {
-      setError(`Confirm failed with status ${res.status}`);
+    } 
+    else {
+        const body = await res.json();
+        
+        if (!body?.error) {
+            setError(`Server error, please try again later`);
+        }
+        else {
+            setError(`Confirm failed with status ${body.error}`);
+        }
     }
   }
 

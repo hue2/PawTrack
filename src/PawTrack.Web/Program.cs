@@ -53,9 +53,12 @@ api.MapGet("/owners", (int? page, int? pageSize, string? city, IHybridCacheStore
 // Long enough for a full name or email; caps the size of the ILIKE pattern and of the cache key.
 const int MaxSearchLength = 100;
 
+const string UpcomingAppointmentTag = "appointments:upcoming";
+
 // status=upcoming (default) lists confirmed appointments; status=pending lists requests awaiting confirmation.
 // q narrows either list to the appointment with that ID, or to those whose owner, pet, vet, clinic or reason contains it.
-api.MapGet("/appointments", async (string? status, int? page, int? pageSize, string? q, IHybridCacheStore cache, AppointmentQueries queries, CancellationToken ct) =>
+api.MapGet("/appointments", async (string? status, int? page, int? pageSize, string? q, IHybridCacheStore cache, 
+    AppointmentQueries queries, CancellationToken ct) =>
 {
     AppointmentStatus? apptStatus = NullIfEmpty(status)?.ToLowerInvariant() switch
     {
@@ -83,17 +86,24 @@ api.MapGet("/appointments", async (string? status, int? page, int? pageSize, str
     // Without a search the key is unchanged; a search is appended last, so a ':' typed into it can't shift the other parts.
     var key = search is null ? $"appointments:{s}:{p}:{size}" : $"appointments:{s}:{p}:{size}:{search}";
     return Results.Ok(await cache.GetOrCreateAsync<PagedResult<AppointmentRow>>(key, TimeSpan.FromSeconds(30),
-        async (ct) => await queries.GetFutureAsync(s, p, size, search, ct), HybridCacheEntryFlags.DisableLocalCache));
+        async (ct) => await queries.GetFutureAsync(s, p, size, search, ct), HybridCacheEntryFlags.DisableLocalCache,
+        tags: [UpcomingAppointmentTag]));
 });
 
-api.MapPost("/appointments/{id:int}/confirm", async (int id, AppointmentQueries queries, CancellationToken ct) =>
+api.MapPost("/appointments/{id:int}/confirm", async (int id, IHybridCacheStore cache, AppointmentQueries queries, CancellationToken ct) =>
 {
     var outcome = await queries.ConfirmPendingAsync(id, ct);
+
+    if (outcome == ConfirmOutcome.Confirmed)
+    {
+        await cache.RemoveByTagAsync(UpcomingAppointmentTag);
+    }
     return outcome switch
     {
         ConfirmOutcome.Confirmed => Results.Ok(new { appointmentId = id, status = AppointmentStatus.Confirmed.ToString() }),
         ConfirmOutcome.NotFound => Results.NotFound(new { error = $"Appointment {id} was not found." }),
-        _ => Results.Conflict(new { error = $"Appointment {id} was already confirmed." }),
+        ConfirmOutcome.SlotTaken => Results.Conflict(new { code = "slot_taken", error = "The veterinarian already has a confirmed appointment at that time"}),
+        _ => Results.Conflict(new { error = $"Appointment {id} was already confirmed." })
     };
 });
 

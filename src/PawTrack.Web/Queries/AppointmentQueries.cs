@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PawTrack.Web.Data;
 using PawTrack.Web.Domain;
 
@@ -10,6 +11,7 @@ public enum ConfirmOutcome
     Confirmed,
     NotFound,
     AlreadyHandled,
+    SlotTaken
 }
 
 // Creates its own DbContext per query, like VetVisitQueries, because the upcoming list runs inside a HybridCache factory.
@@ -18,21 +20,31 @@ public class AppointmentQueries(IDbContextFactory<PawTrackDbContext> dbFactory)
     public async Task<ConfirmOutcome> ConfirmPendingAsync(int id, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-
-        var appointment = await db.Appointments.FirstOrDefaultAsync(a => a.Id == id, ct);
-        if (appointment is null)
+        try
         {
-            return ConfirmOutcome.NotFound;
-        }
+            var updated = await db.Appointments.Where(a => a.Id == id && a.Status == AppointmentStatus.Pending)
+                .ExecuteUpdateAsync(s => 
+                    s.SetProperty(a => a.Status, AppointmentStatus.Confirmed), ct);
 
-        if (appointment.Status != AppointmentStatus.Pending)
+            if (updated == 1)
+            {
+                return ConfirmOutcome.Confirmed;
+            }
+            else
+            {
+                return await db.Appointments.AnyAsync(e => e.Id == id, ct)
+                    ? ConfirmOutcome.AlreadyHandled
+                    : ConfirmOutcome.NotFound;
+            }
+        }
+        catch (Exception e) when (e.GetBaseException() is PostgresException
+                                  {
+                                      SqlState: PostgresErrorCodes.UniqueViolation,
+                                      ConstraintName: "IX_Appointments_VeterinanrianId_ScheduledAt_Confirmed",
+                                  })
         {
-            return ConfirmOutcome.AlreadyHandled;
+            return ConfirmOutcome.SlotTaken;
         }
-
-        appointment.Status = AppointmentStatus.Confirmed;
-        await db.SaveChangesAsync(ct);
-        return ConfirmOutcome.Confirmed;
     }
     // Appointments with the given status that haven't happened yet, soonest first. A non-null search matches the
     // appointment ID, or case-insensitively anywhere in the owner's name or email, the pet's name, the vet, the clinic
