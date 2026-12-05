@@ -54,7 +54,7 @@ api.MapGet("/owners", (int? page, int? pageSize, string? city, IHybridCacheStore
 const int MaxSearchLength = 100;
 
 // status=upcoming (default) lists confirmed appointments; status=pending lists requests awaiting confirmation.
-// q narrows either list to appointments whose owner, pet, vet, clinic or reason contains it.
+// q narrows either list to the appointment with that ID, or to those whose owner, pet, vet, clinic or reason contains it.
 api.MapGet("/appointments", async (string? status, int? page, int? pageSize, string? q, IHybridCacheStore cache, AppointmentQueries queries, CancellationToken ct) =>
 {
     AppointmentStatus? apptStatus = NullIfEmpty(status)?.ToLowerInvariant() switch

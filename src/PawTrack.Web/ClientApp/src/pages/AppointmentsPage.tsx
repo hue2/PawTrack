@@ -58,7 +58,7 @@ export default function AppointmentsPage() {
       <div className="row g-2 mb-3">
         <SearchInput
           label="Search appointments"
-          placeholder="Search owner, pet, vet, clinic or reason"
+          placeholder="Search ID, owner, pet, vet, clinic or reason"
           value={filters.q}
           onChange={(v) => setFilter('q', v)}
         />
@@ -85,7 +85,7 @@ export default function AppointmentsPage() {
             <table className="table table-sm table-striped align-middle">
               <thead>
                 <tr>
-                  <th>Date &amp; time</th><th>Owner</th><th>City</th><th>Pet</th><th>Species / breed</th>
+                  <th className="text-end">ID</th><th>Date &amp; time</th><th>Owner</th><th>City</th><th>Pet</th><th>Species / breed</th>
                   <th>Vet</th><th>Clinic</th><th>Reason</th>
                   {isPending && <th>Requested</th>}
                   {isPending && <th className="text-end">Action</th>}
@@ -94,6 +94,7 @@ export default function AppointmentsPage() {
               <tbody>
                 {state.data.items.map((a) => (
                   <tr key={a.appointmentId} data-appointment-id={a.appointmentId}>
+                    <td className="text-end text-muted">{a.appointmentId}</td>
                     <td className="text-nowrap">{formatDateTime(a.scheduledAt)}</td>
                     <td>{a.ownerName}<br /><small className="text-muted">{a.ownerEmail}</small></td>
                     <td>{a.city}</td>

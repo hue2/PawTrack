@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using PawTrack.Web.Data;
 using PawTrack.Web.Domain;
@@ -33,8 +34,9 @@ public class AppointmentQueries(IDbContextFactory<PawTrackDbContext> dbFactory)
         await db.SaveChangesAsync(ct);
         return ConfirmOutcome.Confirmed;
     }
-    // Appointments with the given status that haven't happened yet, soonest first. A non-null search matches,
-    // case-insensitively, anywhere in the owner's name or email, the pet's name, the vet, the clinic or the reason.
+    // Appointments with the given status that haven't happened yet, soonest first. A non-null search matches the
+    // appointment ID, or case-insensitively anywhere in the owner's name or email, the pet's name, the vet, the clinic
+    // or the reason.
     public async Task<PagedResult<AppointmentRow>> GetFutureAsync(
         AppointmentStatus status, int page, int pageSize, string? search = null, CancellationToken ct = default)
     {
@@ -52,8 +54,11 @@ public class AppointmentQueries(IDbContextFactory<PawTrackDbContext> dbFactory)
         if (search is not null)
         {
             var pattern = $"%{EscapeLike(search)}%";
+            // A number (optionally written "#123") also matches that appointment's ID exactly.
+            int? id = int.TryParse(search.TrimStart('#'), NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : null;
             query = query.Where(x =>
-                EF.Functions.ILike(x.owner.FirstName + " " + x.owner.LastName, pattern, LikeEscape)
+                x.appt.Id == id
+                || EF.Functions.ILike(x.owner.FirstName + " " + x.owner.LastName, pattern, LikeEscape)
                 || EF.Functions.ILike(x.owner.Email, pattern, LikeEscape)
                 || EF.Functions.ILike(x.pet.Name, pattern, LikeEscape)
                 || EF.Functions.ILike(x.vet.Name, pattern, LikeEscape)
