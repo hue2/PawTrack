@@ -204,7 +204,7 @@ test.describe('Session 2: Prevent vet double-booking + invalidate Upcoming cache
     });
   });
 
-  test('Two staff browsers confirm two different patients for the same vet & time simultaneously: 1 succeeds, 1 sees 409 slot-taken warning, zero double-booking on Upcoming', async ({
+  test('Two staff browsers confirm two different patients for the same vet & time simultaneously: 1 succeeds, 1 sees the 409 slot-taken error, zero double-booking on Upcoming', async ({
     browser,
     request,
   }) => {
@@ -269,25 +269,22 @@ test.describe('Session 2: Prevent vet double-booking + invalidate Upcoming cache
         },
       );
 
-      // 5. Verify one staff member won (200 + green banner) and the other was rejected (409 + amber slot-taken warning).
+      // 5. Verify one staff member won (200, no error) and the other was rejected (409 with the slot-taken reason).
       const winnerId = statusA === 200 ? slot.apptA.appointmentId : slot.apptB.appointmentId;
       const loserId = statusA === 409 ? slot.apptA.appointmentId : slot.apptB.appointmentId;
 
       await test.step(
-        `Verify 200 vs 409 slot-taken banners (Staff A #${slot.apptA.appointmentId}=${statusA}, Staff B #${slot.apptB.appointmentId}=${statusB})`,
+        `Verify 200 vs 409 slot-taken error (Staff A #${slot.apptA.appointmentId}=${statusA}, Staff B #${slot.apptB.appointmentId}=${statusB})`,
         async () => {
           expect([statusA, statusB].sort()).toEqual([200, 409]);
 
           const winner = statusA === 200 ? staffA : staffB;
           const loser = statusA === 409 ? staffA : staffB;
 
-          await expect(winner.locator('.alert-success')).toContainText('Confirmed appointment');
-          await expect(loser.locator('.alert-warning')).toContainText(
-            'already has a confirmed appointment at that time',
-          );
-
-          // The winning appointment left the Pending queue; the losing one stays Pending so staff can reschedule it.
+          // The winning appointment left the Pending queue with no error; the losing one stays Pending.
           await expect(winner.locator(`tr[data-appointment-id="${winnerId}"]`)).toHaveCount(0);
+          await expect(winner.getByRole('alert')).toHaveCount(0);
+          await expect(loser.getByRole('alert')).toContainText('already has a confirmed appointment at that time');
           await expect(loser.locator(`tr[data-appointment-id="${loserId}"]`)).toBeVisible();
         },
       );
