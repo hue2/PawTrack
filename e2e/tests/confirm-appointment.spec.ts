@@ -32,7 +32,7 @@ test.describe('Session 2: Confirm pending appointments safely + cache invalidati
     baseURL,
   }) => {
     const pageSize = 500;
-    const apiBase = baseURL ?? 'http://localhost:8080';
+    const apiBase = baseURL ?? 'http://localhost:5064';
 
     // 1. Warm the 30-second Redis-cached Upcoming list (page 1).
     const beforeUpcoming = await test.step('Warm 30s Redis Upcoming cache', async () => {

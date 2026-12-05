@@ -8,7 +8,7 @@ export default defineConfig({
   timeout: 30_000,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
-    baseURL: process.env.BASE_URL ?? 'http://localhost:8080',
+    baseURL: process.env.BASE_URL ?? 'http://localhost:5064',
     trace: 'on',
     screenshot: 'on',
     video: 'retain-on-failure',
