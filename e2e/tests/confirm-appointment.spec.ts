@@ -1,5 +1,6 @@
 import { test, expect, type APIRequestContext } from '@playwright/test';
 import { Client } from 'pg';
+import { createClient } from 'redis';
 
 // The browser test clicks through the React UI, so it needs the Vite dev server (npm run dev in ClientApp), not the
 // backend's built copy in wwwroot. API-only calls keep using baseURL from playwright.config.ts.
@@ -16,6 +17,24 @@ async function resetToPending(ids: number[]): Promise<void> {
     await db.query(`UPDATE "Appointments" SET "Status" = 'Pending' WHERE "Id" = ANY($1)`, [ids]);
   } finally {
     await db.end();
+  }
+}
+
+// The Docker Redis from docker-compose.yml, which holds the 30-second Upcoming cache.
+const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
+
+// Drops every cached Upcoming page and search. resetToPending changes the database behind the app's back, so the
+// app's own invalidation never runs, and without this a run started within 30 seconds would still see the reset
+// appointments as confirmed.
+async function clearUpcomingCache(): Promise<void> {
+  const redis = createClient({ url: REDIS_URL });
+  await redis.connect();
+  try {
+    for await (const keys of redis.scanIterator({ MATCH: 'appointments:*', COUNT: 1000 })) {
+      if (keys.length > 0) await redis.del(keys);
+    }
+  } finally {
+    await redis.close();
   }
 }
 
@@ -124,12 +143,14 @@ async function findCompetingPendingSlot(
 
 test.describe('Session 2: Prevent vet double-booking + invalidate Upcoming cache', () => {
   const usedSlots = new Set<string>();
-  // The two competing appointments the current test picked; afterEach returns them to Pending even if the test failed.
+  // The two competing appointments the current test picked; afterEach returns them to Pending even if the test failed,
+  // and clears the cached Upcoming lists that may still show one of them as confirmed.
   let pickedIds: number[] = [];
 
   test.afterEach(async () => {
     if (pickedIds.length > 0) {
       await resetToPending(pickedIds);
+      await clearUpcomingCache();
       pickedIds = [];
     }
   });
