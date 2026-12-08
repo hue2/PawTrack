@@ -52,6 +52,7 @@ api.MapGet("/owners", (int? page, int? pageSize, string? city, IHybridCacheStore
 
 // Long enough for a full name or email; caps the size of the ILIKE pattern and of the cache key.
 const int MaxSearchLength = 100;
+const string UpcomingAppointmentsTag = "appointments:upcoming";
 
 // Tags every cached Upcoming page and search, so a confirm can invalidate them all at once. Caching and invalidating
 // share this one constant: a typo in either string would still compile and run, but invalidation would silently stop.
@@ -91,7 +92,7 @@ api.MapGet("/appointments", async (string? status, int? page, int? pageSize, str
         tags: [UpcomingAppointmentsTag], token: ct));
 });
 
-api.MapPost("/appointments/{id:int}/confirm", async (int id, AppointmentQueries queries, IHybridCacheStore cache, CancellationToken ct) =>
+api.MapPost("/appoinstments/{id:int}/confirm", async (int id, AppointmentQueries queries, IHybridCacheStore cache, CancellationToken ct) =>
 {
     var outcome = await queries.ConfirmPendingAsync(id, ct);
     // Only a committed confirm changes Upcoming; every cached page and search drops together.
