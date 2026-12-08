@@ -2,4 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/PawTrack.Web/PawTrack.Web.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PawTrack.Web.Tests/PawTrack.Web.Tests.csproj" />
+  </Folder>
 </Solution>
