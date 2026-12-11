@@ -116,7 +116,7 @@ function limitsReport(m) {
   const peakConnections = value('peak_connections');
   const limitRow = (label, limit, target, peak) => [
     label,
-    limit === undefined ? `none (target ${target})` : String(limit),
+    limit === undefined ? `not set` : String(limit),
     String(peak),
     peak <= (limit ?? target) ? 'ok' : 'EXCEEDED',
   ];
