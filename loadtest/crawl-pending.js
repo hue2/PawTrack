@@ -17,8 +17,11 @@ const BASE_URL = __ENV.BASE_URL || 'http://localhost:5064';
 // To crawl from several addresses, run one container normally (it resets the peaks, runs the staff member and prints
 // the report) and start the others a few seconds later with CRAWL_ONLY=1, so each adds a crawler from its own IP address.
 const CRAWL_ONLY = __ENV.CRAWL_ONLY === '1';
+const STAFF_P95_MS = Number(__ENV.STAFF_P95_MS || 500);
+const STAFF_P99_MS = Number(__ENV.STAFF_P99_MS || 1000);
 
 export const options = {
+  summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
   scenarios: {
     // CRAWLERS raises the crawl above the pool size when testing against a larger pool, like Npgsql's default of 100.
     crawler: { executor: 'constant-vus', exec: 'crawl', vus: Number(__ENV.CRAWLERS || 40), duration: '30s' },
@@ -28,6 +31,7 @@ export const options = {
   },
   thresholds: CRAWL_ONLY ? {} : {
     'http_req_failed{scenario:staff}': ['rate==0'],
+    'http_req_duration{scenario:staff}': [`p(95)<${STAFF_P95_MS}`, `p(99)<${STAFF_P99_MS}`],
     limits_respected: ['rate==1'],
   },
 };
@@ -118,11 +122,18 @@ function limitsReport(m) {
   ];
 
   const staffFailed = m['http_req_failed{scenario:staff}']?.values;
+  const staffDuration = m['http_req_duration{scenario:staff}']?.values;
+  const p95 = staffDuration?.['p(95)'];
+  const p99 = staffDuration?.['p(99)'];
   const rows = [
     ['DB connections in use', `< ${pool} (pool)`, String(peakConnections),
       peakConnections < pool ? `ok, ${pool - peakConnections} always free` : 'EXCEEDED, none free'],
     limitRow('Cache-miss queries running at once, all clients', value('global_limit'), TARGET_GLOBAL, value('peak_cache_miss_queries')),
     ['Staff requests to the pending list that failed', '0', String(staffFailed?.passes ?? 0), staffFailed?.passes ? 'FAILED' : 'ok'],
+    ['Staff pending latency (p95)', `< ${STAFF_P95_MS} ms`, p95 === undefined ? '-' : `${p95.toFixed(0)} ms`,
+      p95 !== undefined && p95 < STAFF_P95_MS ? 'ok' : 'EXCEEDED'],
+    ['Staff pending latency (p99)', `< ${STAFF_P99_MS} ms`, p99 === undefined ? '-' : `${p99.toFixed(0)} ms`,
+      p99 !== undefined && p99 < STAFF_P99_MS ? 'ok' : 'EXCEEDED'],
     ['Crawler requests rejected', '-', `429: ${count('crawler_429')}, 503: ${count('crawler_503')}`, ''],
   ];
 
