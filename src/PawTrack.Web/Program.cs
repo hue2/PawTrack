@@ -15,6 +15,8 @@ builder.Services.AddDbContextFactory<PawTrackDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("PawTrack")));
 builder.Services.AddScoped<VetVisitQueries>();
 builder.Services.AddScoped<AppointmentQueries>();
+// Registers options, the Global < poolSize startup check, and the singleton limiter.
+builder.Services.AddCacheMissLimiter(builder.Configuration);
 builder.Services.AddRedisCache(builder.Configuration);
 
 var app = builder.Build();
@@ -23,6 +25,9 @@ if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler();
 }
+
+// Must sit after UseExceptionHandler so rejections become 503s instead of 500s.
+app.UseCacheMissRejections();
 
 app.MapStaticAssets();
 
